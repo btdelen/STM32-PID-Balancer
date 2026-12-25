@@ -1,6 +1,11 @@
-# STM32CubeIDE Generated Files
+# STM32 Build & STM32CubeIDE Artifacts
 Debug/
 Release/
+build/
+Binaries/
+firmware/Debug/
+firmware/Release/
+firmware/build/
 *.o
 *.d
 *.elf
@@ -14,19 +19,26 @@ Release/
 .settings/
 .metadata/
 *.launch
-
-# Build artifacts
-build/
-Binaries/
+.vscode/
+.idea/
 
 # STM32CubeMX Backup Files
 *.ioc.bak
 *.ioc~
 
-# Temporary files
+# KiCad Temporary & Lock Files
+*-backups/
+fp-info-cache
+*.lck
+*~
+_autosave-*
+*.kicad_prl
+
+# Temporary & Backup Files
 *.tmp
 *.bak
-*~
+Backup/
+backup/
 
 # OS Generated Files
 .DS_Store
@@ -36,13 +48,5 @@ Binaries/
 .Trashes
 ehthumbs.db
 Thumbs.db
-
-# Editor specific
 *.swp
 *.swo
-.vscode/
-.idea/
-
-# Backup directories
-Backup/
-backup/

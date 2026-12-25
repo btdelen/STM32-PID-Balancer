@@ -1,167 +1,119 @@
 # STM32 PID Ball-on-Beam Balancer
 
-![STM32](https://img.shields.io/badge/MCU-STM32F103C8T6-blue.svg)
-![C](https://img.shields.io/badge/Language-C-green.svg)
-![PID](https://img.shields.io/badge/Control-PID-orange.svg)
-![License](https://img.shields.io/badge/License-MIT-yellow.svg)
+A single-axis ball-on-beam control system built around an STM32F103C8T6 (Blue Pill) development board. The system measures the ball's position along a tilting aluminum U-channel rail using a Sharp GP2Y0A60SZ0F analog infrared distance sensor and regulates the beam angle through a deterministic 20 Hz discrete-time PID control loop driving an MG996R servo motor.
 
-This project is a single-axis ball balancing system built using an STM32F103C8T6 (Blue Pill) microcontroller. The system utilizes a **PID (Proportional-Integral-Derivative)** control algorithm to keep a ball balanced on a beam.
+## Hardware Overview
 
-The ball's position is read by a **Sharp GP2Y0A60SZ0F** analog IR distance sensor, and the beam's tilt is controlled by an **MG996R** servo motor.
+![Hardware setup overview](docs/images/hardware-overview.jpeg)
 
----
+![Top-down view of the beam mechanism](docs/images/beam-mechanism.jpeg)
 
-## 🛠️ Hardware Used
+### Key Specifications
 
-* **Microcontroller:** STM32F103C8T6 ("Blue Pill")
-* **Distance Sensor:** Sharp GP2Y0A60SZ0F (10-150cm, Analog)
-* **Actuator:** MG996R High Torque Servo Motor
-* **Development Rig:** Breadboard, custom-etched PCB, and jumper wires.
+- **Controller Module:** STM32F103C8T6 Blue Pill (`ARM Cortex-M3`, `72 MHz`)
+- **Distance Sensor:** Sharp GP2Y0A60SZ0F analog IR sensor (`4.0 – 30.0 cm` active control window)
+- **Actuator:** MG996R high-torque servo motor (`50 Hz` PWM, `30° – 150°` mechanical clamp)
+- **Display:** WC1602A (HD44780-compatible) 16x2 character LCD (16-pin module driven in 4-bit parallel mode at `4 Hz`)
+- **Control Loop Timing:** Deterministic `20.00 Hz` (`dt = 0.050 s`) hardware timer interrupt (`TIM2`)
+- **Telemetry & Tuning:** `115200 baud` (`8N1`) interrupt-driven `USART1` command parser and live data stream
 
-### 📌 Wiring Diagram
+## Circuit Schematic (KiCad 9)
 
-| STM32 Pin | Connection | Notes |
-|-----------|------------|-------|
-| PA0 | Sharp Sensor OUT | ADC Input |
-| PA8 | MG996R Signal (Orange) | PWM Output (TIM1_CH1) |
-| 5V | Servo VCC (Red) | External 5V recommended |
-| GND | Servo GND (Brown) + Sensor GND | Common ground |
-| 3.3V | Sharp Sensor VCC | Sensor power |
+The hardware schematic is maintained as a KiCad 9 project under [`hardware/kicad/`](hardware/kicad/). It pairs a physical-layout 40-pin [`BluePill.kicad_sym`](hardware/kicad/BluePill.kicad_sym) module symbol (`U1`) with official KiCad symbols for the Sharp GP2Y0A60SZ0F sensor header (`J1`), MG996R servo motor (`M1`), and 16-pin WC1602A 16x2 character LCD (`DS1`, with `10k` contrast trimpot `RV1` and `220R` backlight resistor `R1`), using global net flags for clean signal routing. Also available in vector format at [`docs/images/schematic.svg`](docs/images/schematic.svg).
 
-## 💻 Software & Tools
+![STM32F103C8T6 Blue Pill Schematic](docs/images/schematic.png)
 
-* **IDE:** STM32CubeIDE
-* **Configuration:** STM32CubeMX
-* **Core Libraries:** STM32 HAL (Hardware Abstraction Layer)
-* **Control Algorithm:** PID Control
+### Pinout & Wiring (Blue Pill 40-Pin Header)
 
----
+| Blue Pill Pin | Header # | Signal / Flag | Target Connection | Description |
+|---------------|----------|---------------|-------------------|-------------|
+| `PA1` | `6` (Left) | `SENSOR_OUT` | Sharp `VOUT` (`J1` Pin 2) | 12-bit `ADC1_IN1` distance input |
+| `PA8` | `36` (Right) | `SERVO_PWM` | MG996R `PWM` (`M1` Pin 1) | 50 Hz `TIM1_CH1` servo PWM (`500 – 2500 us`) |
+| `PB15` | `37` (Right) | `LCD_E` | WC1602A `E` (Pin 6) | LCD Enable strobe |
+| `PB14` | `38` (Right) | `LCD_RS` | WC1602A `RS` (Pin 4) | LCD Register Select (`R/W` Pin 5 tied to `GND`) |
+| `PB13` | `39` (Right) | `LCD_D4` | WC1602A `D4` (Pin 11) | LCD 4-bit data bus bit 4 |
+| `PB12` | `40` (Right) | `LCD_D5` | WC1602A `D5` (Pin 12) | LCD 4-bit data bus bit 5 |
+| `PB11` | `16` (Left) | `LCD_D6` | WC1602A `D6` (Pin 13) | LCD 4-bit data bus bit 6 |
+| `PB10` | `15` (Left) | `LCD_D7` | WC1602A `D7` (Pin 14) | LCD 4-bit data bus bit 7 |
+| `5V` | `23` (Right) | `+5V` | `M1` `+`, `DS1` `VDD`, `RV1`, `R1` (`220R` -> `LED+`) | External 5V power rail |
+| `3V3` | `18` (Left) | `+3V3` | Sharp `VCC` (`J1` Pin 1) | 3.3V logic & sensor supply |
+| `GND` | `19, 20, 22` | `GND` | `J1`, `M1`, `DS1` (`VSS`, `R/W`, `LED-`), `RV1` | Shared ground across all modules |
+| `PA9 / PA10` | `35 / 34` | `USART1` | USB-TTL `RXD / TXD` | Optional 115200 baud serial tuning & telemetry |
+| `PC13` | `2` (Left) | Onboard LED | Blue Pill onboard LED | Active-low indicator (`10 – 20 cm` window) |
 
-## 🚀 Project Journey (Sensor Selection)
+## Firmware Architecture
 
-My initial choice for this project was the **VL53L0X Laser Time-of-Flight (ToF)** sensor, selected for its high precision. This sensor communicates over the I2C protocol.
+The firmware under [`firmware/Core/`](firmware/Core/) is organized into modular subsystems:
 
-However, during development, I encountered significant challenges integrating its library with the STM32 platform. Managing the I2C communication and library dependencies began to detract from the main focus of the project: the PID controller.
+1. **Sensor Driver ([`sensor.h`](firmware/Core/Inc/sensor.h) / [`sensor.c`](firmware/Core/Src/sensor.c)):**
+   - Guards against zero-ADC / open-wire conditions before power-regression evaluation.
+   - Averages `8` consecutive 12-bit ADC conversions per control cycle, linearizes voltage via $d = 12.08 \cdot V^{-1.058}$, rejects out-of-range readings outside `[4.0, 30.0] cm`, and applies a first-order exponential moving average (`alpha = 0.35`) to suppress high-frequency IR noise prior to differentiation.
 
-Therefore, I decided to pivot to a simpler, more direct approach: the **Sharp GP2Y0A60SZ0F** analog distance sensor. This sensor provides a direct analog voltage output corresponding to the distance. By using the STM32's built-in ADC (Analog-to-Digital Converter), I could easily read the data and dedicate my full attention to the mathematics of the PID algorithm.
+2. **Discrete-Time PID Controller ([`pid.h`](firmware/Core/Inc/pid.h) / [`pid.c`](firmware/Core/Src/pid.c)):**
+   - Triggered at an exact `50.0 ms` (`dt = 0.050 s`) interval by `TIM2_IRQHandler`.
+   - Scales integral accumulation (`error * dt`) with symmetric anti-windup clamping (`[-25.0, 25.0]`).
+   - Computes derivative-on-measurement (`-(measurement - prev_measurement) / dt`) to prevent derivative kick when the target setpoint is updated dynamically over UART.
 
----
+3. **Servo Actuator ([`servo.h`](firmware/Core/Inc/servo.h) / [`servo.c`](firmware/Core/Src/servo.c)):**
+   - Drives `TIM1_CH1` at `1 MHz` tick resolution (`Prescaler = 71`, `Period = 19999` -> `20 ms`).
+   - Offsets the PID output around the `90.0°` neutral angle and enforces `[30.0°, 150.0°]` travel limits.
 
-## 🧮 Core Logic & Mathematical Calculations
+4. **Character Display ([`lcd1602.h`](firmware/Core/Inc/lcd1602.h) / [`lcd1602.c`](firmware/Core/Src/lcd1602.c)):**
+   - Non-blocking 4-bit HD44780 driver displaying live position, target setpoint, servo angle, and controller state at `4 Hz` (configurable via `APP_ENABLE_LCD1602` in [`main.h`](firmware/Core/Inc/main.h)).
 
-The heart of the code is built on three main tasks: converting raw sensor data into a physical distance, maintaining that distance at a target (PID), and translating the PID output into a servo motor angle.
+## Serial Interface & Real-Time Tuning
 
-### 1. Sensor Data Linearization (`adc_to_cm`)
+Connect any serial monitor or plotter to `USART1` (`PA9` / `PA10`) at **115200 baud, 8N1** (`LF` or `CRLF` line endings).
 
-A key characteristic of Sharp IR sensors is that their output is **not linear** with distance. The output voltage is complex and inversely proportional to the distance (1/d). For the PID controller to function correctly, we must convert the raw ADC value into a linear distance in `cm`.
+### Commands
 
-```c
-float adc_to_cm(uint16_t adc)
-{
-    // 1. Convert ADC value (0-4095) to voltage (0-3.3V)
-    float voltage = (adc * 3.3f) / 4096.0f;
+| Command | Example | Description |
+|---------|---------|-------------|
+| `SET_PID:P<p>,I<i>,D<d>` | `SET_PID:P2.8,I1.5,D0.15` | Updates `Kp`, `Ki`, and `Kd` gains in real time |
+| `SET_SETPOINT:<cm>` | `SET_SETPOINT:15.0` | Updates the target balance position (`4.0 – 30.0 cm`) |
+| `START_CONTROL` | `START_CONTROL` | Resets PID integrator/history and enables closed-loop control |
+| `STOP_CONTROL` | `STOP_CONTROL` | Disables closed-loop control and centers the servo at `90.0°` |
 
-    // 2. Power Regression
-    float calculated_distance = 12.08f * powf(voltage, -1.058f);
+### Telemetry Stream
 
-    // ... (Filter out-of-range values)
-    return calculated_distance;
-}
-````
+At `20 Hz`, the firmware emits comma-separated telemetry suitable for serial plotting or data logging:
 
-  * **Why `powf(voltage, -1.058f)`?**
-    This formula is the result of a **"Power Regression"** (curve fitting) applied to the graph in the sensor's datasheet (or from experimentally gathered data).
-      * Formula: `Distance = A * (Voltage ^ B)`
-      * Here, `A (12.08)` and `B (-1.058)` are the calibration coefficients that provide the most accurate results for my specific sensor and setup. This formula effectively linearizes the non-linear voltage into a linear distance in `cm`.
-
-### 2\. The PID Control Algorithm (`pid_control`)
-
-This function is the brain of the system. Its goal is to reduce the `error` (the difference between the `setpoint_val` and the `measured_value`) to zero.
-
-```c
-float pid_control(float setpoint_val, float measured_value)
-{
-    // P: Present Error
-    error = setpoint_val - measured_value;
-
-    // I: Accumulation of Past Errors
-    integral += error;
-    // ... (Integral Windup Protection) ...
-
-    // D: Prediction of Future Error (Rate of Change)
-    derivative = error - previous_error;
-    previous_error = error;
-
-    // PID Output
-    float pid_out = (Kp * error) + (Ki * integral) + (Kd * derivative);
-    
-    // ... (Output Clamping) ...
-    return pid_out;
-}
+```text
+POS:12.98,SET:13.00,SERVO:90.15
 ```
 
-  * **`Kp` (Proportional):** Determines how strongly to react to the *current* error. A high Kp means a fast response, but can lead to overshoot and oscillation.
-  * **`Ki` (Integral):** Corrects for systematic, past errors. If the ball consistently stops 1cm away from the target, the integral term will slowly build up to correct this steady-state error.
-      * **Integral Windup Protection:** The `if (integral > 100.0f)` checks are crucial. They prevent the integral term from "winding up" to an excessively large value (e.g., if the system is saturated or the servo is at its limit). This is critical for regaining control.
-  * **`Kd` (Derivative):** Looks at how *fast* the error is changing. It "sees" the ball approaching the target quickly and applies a "brake" to prevent it from overshooting. This dampens oscillations.
+## Development & Build (STM32CubeIDE)
 
-### 3\. Servo Motor Control (`set_servo_angle`)
+Open [`firmware/stm32_pid_balancer.ioc`](firmware/stm32_pid_balancer.ioc) or import the [`firmware/`](firmware/) directory directly in **STM32CubeIDE** to build and flash the STM32F103C8T6 target over ST-Link SWD.
 
-The "correction signal" (`pid_out`) generated by the algorithm must be converted into a physical servo angle. Servo motors are controlled by the *pulse width* of a 50Hz (20ms period) PWM signal.
+## Repository Structure
 
-```c
-void set_servo_angle(float angle)
-{
-    // 1. Clamp the angle to avoid mechanical damage
-    if (angle < 30.0f) angle = 30.0f;
-    if (angle > 150.0f) angle = 150.0f;
-
-    // 2. Map Angle (0-180) to Pulse Width (500-2500 microseconds)
-    // (Typical range for MG996R is ~500us to 2500us)
-    uint32_t pulse = 500 + (angle / 180.0f) * 2000.0f;
-
-    // 3. Update the Timer's Compare Register
-    __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, pulse);
-}
+```text
+STM32-PID-Balancer/
+├── docs/
+│   └── images/
+│       ├── beam-mechanism.jpeg          # Top-down view of the beam rail and sensor mount
+│       ├── hardware-overview.jpeg       # Full experimental setup photograph
+│       ├── schematic.png                # Native KiCad 9 high-resolution schematic export
+│       └── schematic.svg                # Native KiCad 9 vector schematic export
+├── firmware/
+│   ├── Core/
+│   │   ├── Inc/                         # Application & module headers (pid, sensor, servo, lcd1602)
+│   │   ├── Src/                         # Modular firmware implementation & ISR handlers
+│   │   └── Startup/                     # Cortex-M3 vector table & startup assembly
+│   ├── Drivers/                         # STM32F1xx HAL & CMSIS headers/sources
+│   └── stm32_pid_balancer.ioc           # STM32CubeIDE / STM32CubeMX project configuration
+├── hardware/
+│   └── kicad/
+│       ├── BluePill.kicad_sym           # Physical 40-pin STM32F103C8T6 Blue Pill symbol library
+│       ├── stm32_pid_balancer.kicad_pro # KiCad 9 project file
+│       ├── stm32_pid_balancer.kicad_sch # Clean flag-based A4 schematic
+│       └── sym-lib-table                # Project symbol library table
+├── .gitignore
+├── LICENSE
+└── README.md
 ```
 
-  * **The Math:** In `main.c`, `TIM1` is configured with a `Prescaler` of 72-1 and a `Period` of 20000-1.
-      * `Prescaler = 72-1`: Divides the 72MHz system clock by 72, resulting in a 1MHz timer frequency. This means each "tick" is 1 microsecond (1µs).
-      * `Period = 20000-1`: The timer counts from 0 to 19999, giving a total period of 20,000 µs, which is 20 milliseconds (ms). This is the standard 50Hz frequency for servos.
-  * **The Formula:** `pulse = 500 + (angle / 180.0f) * 2000.0f` linearly maps an angle from 0-180° to a pulse width between 500µs (for 0°) and 2500µs (for 180°).
-  * **The PID Connection:** The line `float servo_angle = 90.0f + output;` in the main loop takes the PID output (e.g., -20) and applies it as a correction to the servo's neutral position (90°), resulting in a new target angle (e.g., 70°).
+## License
 
------
-
-## 📡 Real-Time Tuning & Control
-
-A powerful feature of this project is the ability to send commands over `USART1` (UART). By connecting any serial terminal (e.g., PuTTY, Arduino Serial Monitor) at **115200 baud**, you can send the following commands:
-
-  * **Set PID Gains:**
-      * `SET_PID:P2.8,I0.1,D0.4`
-      * (Instantly updates Kp, Ki, and Kd values)
-  * **Set Target Position (Setpoint):**
-      * `SET_SETPOINT:15.0`
-      * (Sets the target balance point to 15.0 cm)
-  * **Start/Stop Control Loop:**
-      * `START_CONTROL`
-      * `STOP_CONTROL` (Stops the PID loop and centers the servo)
-
-The system also continuously streams telemetry data, which can be visualized in a serial plotter:
-
-  * **Output Format:** `POS:12.34,SET:13.00,SERVO:85.20`
-      * `POS`: Current position of the ball (cm)
-      * `SET`: Current setpoint (cm)
-      * `SERVO`: Current servo angle (degrees)
-
-<!-- end list -->
-
-```
-
----
-
-## 👤 Author
-
-Created by [@btdelen](https://github.com/btdelen)
-
-⭐ Star this repository if you find it useful!
+This project is licensed under the MIT License. See [LICENSE](LICENSE) for details.

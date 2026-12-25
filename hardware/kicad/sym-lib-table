@@ -1,0 +1,4 @@
+(sym_lib_table
+  (version 7)
+  (lib (name "BluePill")(type "KiCad")(uri "${KIPRJMOD}/BluePill.kicad_sym")(options "")(descr "STM32F103C8T6 Blue Pill 40-Pin Development Module"))
+)
